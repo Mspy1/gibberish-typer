@@ -19,9 +19,9 @@ in-progress word finishes before typing stops.
 
 - Press **F8** to start/stop typing into the focused text field. A second
   press lets the current word finish, then stops.
-- The **Minimize** button hides the window to the taskbar; the global hotkey
-  keeps working while any other app (or the taskbar) has focus.
-- **Exit** quits.
+- The **Minimize** button sends the window to the taskbar. Focus a text field
+  in another app and use the hotkey as usual.
+- **Exit** stops typing immediately and quits.
 
 ## Custom hotkey
 
@@ -32,10 +32,11 @@ with code 2.
 
 ## Troubleshooting
 
-- **Hotkey does not fire in some apps:** elevated (admin) windows do not
-  receive hotkeys from a non-elevated process. Run your terminal as admin.
-- **No tkinter:** the app falls back to console mode; press the hotkey to
-  toggle and Ctrl+C to quit.
+- **The hotkey changes the status but no text appears:** make sure an editable
+  field has focus. Windows can block simulated typing into apps running with
+  higher privileges. Try a regular, non-elevated app such as Notepad.
+- **The GUI cannot open:** the app falls back to console mode. Use the same
+  hotkey to toggle typing and Ctrl+C in the terminal to quit.
 
 ## License
 

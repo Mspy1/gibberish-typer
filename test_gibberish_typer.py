@@ -1,10 +1,13 @@
 # test_gibberish_typer.py
-import random
+import threading
+import time
+from types import SimpleNamespace
+
 import pytest
 from pynput import keyboard
-from gibberish_typer import (GibberishGenerator, TypingController,
-                             LETTER_DELAY_RANGE, SPACE_DELAY_RANGE,
-                             EXTRA_PAUSE_RANGE, parse_hotkey)
+
+import gibberish_typer
+from gibberish_typer import GibberishGenerator, TypingController, parse_hotkey
 
 def test_words_are_lowercase_letters_only():
     g = GibberishGenerator(seed=42)
@@ -30,8 +33,6 @@ def test_produces_variety():
     words = [g.next_word() for _ in range(300)]
     assert len(set(words)) > 150
 
-# --- Task 2: TypingController ---
-
 class RecordTyper:
     def __init__(self, on_char=None):
         self.chars = []
@@ -42,55 +43,39 @@ class RecordTyper:
             self._on_char(len(self.chars))
 
 def test_typed_text_is_words_separated_by_spaces():
-    gen = GibberishGenerator(seed=5)
-    rt = RecordTyper()
-    ctrl = TypingController(gen, rt, rng=random.Random(5), sleep=lambda s: None)
-    assert ctrl.toggle() == "typing"
-    # let the worker finish one word + space, then stop
-    import time
-    deadline = time.time() + 5
-    while "".join(rt.chars).count(" ") < 2 and time.time() < deadline:
-        time.sleep(0.01)
-    ctrl.stop()
-    text = "".join(rt.chars)
-    words = text.split(" ")
-    assert len(words) >= 3
-    assert all(w.isalpha() and 2 <= len(w) <= 9 for w in words[:-1] or words)
+    words = iter(["bano", "tesa", "milo"])
+    typer = RecordTyper()
+    generator = SimpleNamespace(next_word=words.__next__)
+    controller = TypingController(generator, typer, sleep=lambda _: None)
+    # Stop partway through the third word; a hotkey stop must finish it.
+    typer._on_char = lambda count: controller.toggle() if count == 11 else None
+    controller.toggle()
+    wait_until_idle(controller)
+
+    assert "".join(typer.chars) == "bano tesa milo"
 
 def test_finish_request_completes_current_word_then_stops():
-    gen = GibberishGenerator(seed=5)
-    first_word = gen.next_word()
-    rt = RecordTyper()
-    # Fresh same-seed generator so `first_word` is the word the controller types.
-    ctrl = TypingController(GibberishGenerator(seed=5), rt, rng=random.Random(5), sleep=lambda s: None)
-    # request finish as soon as the first word is half typed
-    half = len(first_word) // 2
-    rt._on_char = lambda n: ctrl.toggle() if n == half else None
-    ctrl.toggle()
-    import time
-    deadline = time.time() + 5
-    while rt._on_char and time.time() < deadline:
-        time.sleep(0.01)
-    time.sleep(0.2)
-    text = "".join(rt.chars)
-    assert text.startswith(first_word), text      # current word completed
-    assert text.count(" ") <= 1                   # at most the trailing check space
-    assert len(text) <= len(first_word) + 1
+    def request_finish_twice(count):
+        if count == 2:
+            controller.toggle()
+            controller.toggle()
+
+    typer = RecordTyper(request_finish_twice)
+    generator = SimpleNamespace(next_word=lambda: "bano")
+    controller = TypingController(generator, typer, sleep=lambda _: None)
+    controller.toggle()
+    wait_until_idle(controller)
+    assert "".join(typer.chars) == "bano"
 
 def test_idle_after_stop_and_restartable():
     gen = GibberishGenerator(seed=5)
     rt = RecordTyper()
-    ctrl = TypingController(gen, rt, rng=random.Random(5), sleep=lambda s: None)
+    ctrl = TypingController(gen, rt, sleep=lambda _: None)
     assert ctrl.toggle() == "typing"
     ctrl.stop()
-    import time
-    deadline = time.time() + 5
-    while ctrl.state != "idle" and time.time() < deadline:
-        time.sleep(0.01)
     assert ctrl.state == "idle"
-    assert ctrl.toggle() == "typing"   # restart works
-
-# --- Task 3: hotkey parsing ---
+    assert ctrl.toggle() == "typing"
+    ctrl.stop()
 
 def test_parse_hotkey_defaults_and_case_insensitive():
     assert parse_hotkey("F8") is keyboard.Key.f8
@@ -101,3 +86,77 @@ def test_parse_hotkey_invalid_raises():
     for bad in ["F0", "F25", "a", "", "ctrl", "F-8"]:
         with pytest.raises(ValueError):
             parse_hotkey(bad)
+
+
+def wait_until_idle(controller):
+    deadline = time.monotonic() + 2
+    while controller.state != "idle" and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert controller.state == "idle"
+
+
+def test_stop_aborts_rest_of_current_word():
+    typer = RecordTyper()
+    controller = TypingController(GibberishGenerator(seed=5), typer, sleep=lambda _: None)
+    typer._on_char = lambda count: controller.stop() if count == 1 else None
+
+    controller.toggle()
+    wait_until_idle(controller)
+
+    assert len(typer.chars) == 1
+
+
+def test_finish_requested_before_first_character_types_nothing():
+    selected = threading.Event()
+    proceed = threading.Event()
+
+    class PausedGenerator:
+        def next_word(self):
+            selected.set()
+            proceed.wait(timeout=2)
+            return "bano"
+
+    typer = RecordTyper()
+    controller = TypingController(PausedGenerator(), typer, sleep=lambda _: None)
+    controller.toggle()
+    try:
+        assert selected.wait(timeout=2)
+        controller.toggle()
+    finally:
+        proceed.set()
+    wait_until_idle(controller)
+
+    assert typer.chars == []
+
+
+def test_typing_error_leaves_controller_idle_and_restartable(capsys):
+    def fail_first_character(count):
+        if count == 1:
+            raise OSError("input unavailable")
+        controller.stop()
+
+    typer = RecordTyper(fail_first_character)
+    controller = TypingController(GibberishGenerator(seed=5), typer, sleep=lambda _: None)
+    controller.toggle()
+    wait_until_idle(controller)
+
+    assert "input unavailable" in capsys.readouterr().err
+    assert controller.toggle() == "typing"
+    wait_until_idle(controller)
+    assert len(typer.chars) == 2
+
+
+def test_console_fallback_when_tk_cannot_create_window(monkeypatch, capsys):
+    tkinter = pytest.importorskip("tkinter")
+
+    def fail_to_create_window():
+        raise tkinter.TclError("no display")
+
+    invoked = []
+    monkeypatch.setattr(tkinter, "Tk", fail_to_create_window)
+    monkeypatch.setattr(gibberish_typer, "_run_console",
+                        lambda controller, hotkey: invoked.append(hotkey))
+
+    assert gibberish_typer.main(["--hotkey", "f9"]) == 0
+    assert invoked == ["<f9>"]
+    assert "no display" in capsys.readouterr().err

@@ -1,7 +1,6 @@
 """gibberish-typer: types randomly generated, pronounceable gibberish on Windows."""
 
 import argparse
-import argparse
 import random
 import re
 import sys
@@ -65,47 +64,63 @@ class TypingController:
     finish: the worker completes the in-progress word, then stops.
     """
 
-    def __init__(self, generator, typer, rng=None, sleep=time.sleep):
+    def __init__(self, generator, typer, rng=None, sleep=None):
         self._generator = generator
         self._typer = typer
         self._rng = rng if rng is not None else random.Random()
-        self._sleep = sleep
-        self._state = "idle"
-        self._finish = False
+        self._lock = threading.Lock()
+        self._finish = threading.Event()
+        self._abort = threading.Event()
+        self._sleep = self._abort.wait if sleep is None else sleep
         self._thread = None
 
     @property
     def state(self):
-        return self._state
+        with self._lock:
+            return "idle" if self._thread is None else "typing"
 
     def toggle(self):
-        if self._state == "idle":
-            self._finish = False
-            self._state = "typing"
+        with self._lock:
+            if self._thread is not None:
+                self._finish.set()
+                return "idle"
+            self._finish.clear()
+            self._abort.clear()
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
             return "typing"
-        self._finish = True
-        return "idle"
 
     def stop(self):
-        self._finish = True
+        """Abort typing and wait for any in-flight character to finish."""
+        with self._lock:
+            self._finish.set()
+            self._abort.set()
+            worker = self._thread
+        if worker is not None and worker is not threading.current_thread():
+            worker.join()
 
     def _run(self):
-        while not self._finish:
-            word = self._generator.next_word()
-            for ch in word:
-                self._typer.type_char(ch)
-                self._sleep(self._rng.uniform(*LETTER_DELAY_RANGE))
-            if self._finish:
-                break
-            self._typer.type_char(" ")
-            self._sleep(self._rng.uniform(*SPACE_DELAY_RANGE))
-            if self._finish:
-                break
-            if self._rng.random() < EXTRA_PAUSE_CHANCE:
-                self._sleep(self._rng.uniform(*EXTRA_PAUSE_RANGE))
-        self._state = "idle"
+        try:
+            while not self._finish.is_set():
+                word = self._generator.next_word()
+                if self._finish.is_set():
+                    break
+                for ch in word:
+                    if self._abort.is_set():
+                        return
+                    self._typer.type_char(ch)
+                    self._sleep(self._rng.uniform(*LETTER_DELAY_RANGE))
+                if self._finish.is_set():
+                    break
+                self._typer.type_char(" ")
+                self._sleep(self._rng.uniform(*SPACE_DELAY_RANGE))
+                if not self._finish.is_set() and self._rng.random() < EXTRA_PAUSE_CHANCE:
+                    self._sleep(self._rng.uniform(*EXTRA_PAUSE_RANGE))
+        except Exception as exc:
+            print(f"gibberish-typer: typing stopped: {exc}", file=sys.stderr)
+        finally:
+            with self._lock:
+                self._thread = None
 
 
 def parse_hotkey(name):
@@ -135,20 +150,27 @@ class PynputTyper:
 def _run_console(controller, hotkey_string):
     listener = keyboard.GlobalHotKeys({hotkey_string: controller.toggle})
     listener.start()
-    print("Gibberish Typer is running.")
-    print("Press the hotkey to start/stop typing; press Ctrl+C to quit.")
     try:
-        while True:
+        listener.wait()
+        key_name = hotkey_string[1:-1].upper()
+        print(f"Gibberish Typer: press {key_name} to toggle typing, Ctrl+C to quit.")
+        while listener.is_alive():
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:
+        _stop_input(listener, controller)
+
+
+def _stop_input(listener, controller):
+    listener.stop()
+    try:
+        listener.join()
+    finally:
         controller.stop()
-        listener.stop()
 
 
-def _run_gui(tk, controller, hotkey_string):
-    root = tk.Tk()
+def _run_gui(tk, root, controller, hotkey_string):
     root.title("Gibberish Typer")
     root.geometry("260x130+120+120")
     root.resizable(False, False)
@@ -156,27 +178,31 @@ def _run_gui(tk, controller, hotkey_string):
     status = tk.Label(root, text="Idle", width=30, height=2)
     status.pack(padx=12, pady=(12, 6))
 
-    def on_toggle():
-        state = controller.toggle()
-        root.after(0, lambda: status.config(text="Typing…" if state == "typing" else "Idle"))
-
-    listener = keyboard.GlobalHotKeys({hotkey_string: on_toggle})
-    listener.start()
-
-    def quit_app():
-        controller.stop()
-        listener.stop()
-        root.destroy()
+    def refresh_status():
+        text = "Typing…" if controller.state == "typing" else "Idle"
+        if status["text"] != text:
+            status.config(text=text)
+        root.after(50, refresh_status)
 
     buttons = tk.Frame(root)
     buttons.pack(pady=8)
     tk.Button(buttons, text="Minimize", width=10,
               command=root.iconify).pack(side="left", padx=5)
     tk.Button(buttons, text="Exit", width=10,
-              command=quit_app).pack(side="left", padx=5)
+              command=root.quit).pack(side="left", padx=5)
 
-    root.protocol("WM_DELETE_WINDOW", quit_app)
-    root.mainloop()
+    root.protocol("WM_DELETE_WINDOW", root.quit)
+    listener = keyboard.GlobalHotKeys({hotkey_string: controller.toggle})
+    listener.start()
+    try:
+        listener.wait()
+        refresh_status()
+        root.mainloop()
+    finally:
+        try:
+            _stop_input(listener, controller)
+        finally:
+            root.destroy()
 
 
 def main(argv=None):
@@ -203,16 +229,21 @@ def main(argv=None):
 
     try:
         import tkinter as tk
-    except ImportError:
-        tk = None
-
-    if tk is None:
-        _run_console(controller, hotkey_string)
+    except ImportError as exc:
+        gui_error = exc
     else:
-        _run_gui(tk, controller, hotkey_string)
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            gui_error = exc
+        else:
+            _run_gui(tk, root, controller, hotkey_string)
+            return 0
+
+    print(f"gibberish-typer: GUI unavailable ({gui_error}); using console mode.", file=sys.stderr)
+    _run_console(controller, hotkey_string)
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
