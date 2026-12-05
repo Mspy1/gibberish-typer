@@ -14,6 +14,9 @@ VOWELS = "aeiou"
 CODAS = "lrnsmnd"
 
 DEFAULT_HOTKEY = "F8"
+DEFAULT_WPM = 200
+MIN_WPM = 50
+MAX_WPM = 350
 _HOTKEY_RE = re.compile(r"[Ff]([1-9]|1[0-9]|2[0-4])")
 
 # Typing cadence in seconds. Mean letter delay 0.050 s plus word-boundary
@@ -73,11 +76,25 @@ class TypingController:
         self._abort = threading.Event()
         self._sleep = self._abort.wait if sleep is None else sleep
         self._thread = None
+        self._speed = DEFAULT_WPM
 
     @property
     def state(self):
         with self._lock:
-            return "idle" if self._thread is None else "typing"
+            if self._thread is None:
+                return "idle"
+            return "finishing" if self._finish.is_set() else "typing"
+
+    def set_speed(self, wpm):
+        if not MIN_WPM <= wpm <= MAX_WPM:
+            raise ValueError(f"typing speed must be between {MIN_WPM} and {MAX_WPM} WPM")
+        with self._lock:
+            self._speed = wpm
+
+    def finish_word(self):
+        with self._lock:
+            if self._thread is not None:
+                self._finish.set()
 
     def toggle(self):
         with self._lock:
@@ -99,6 +116,11 @@ class TypingController:
         if worker is not None and worker is not threading.current_thread():
             worker.join()
 
+    def _pause(self, delay_range):
+        with self._lock:
+            speed = self._speed
+        self._sleep(self._rng.uniform(*delay_range) * DEFAULT_WPM / speed)
+
     def _run(self):
         try:
             while not self._finish.is_set():
@@ -109,13 +131,13 @@ class TypingController:
                     if self._abort.is_set():
                         return
                     self._typer.type_char(ch)
-                    self._sleep(self._rng.uniform(*LETTER_DELAY_RANGE))
+                    self._pause(LETTER_DELAY_RANGE)
                 if self._finish.is_set():
                     break
                 self._typer.type_char(" ")
-                self._sleep(self._rng.uniform(*SPACE_DELAY_RANGE))
+                self._pause(SPACE_DELAY_RANGE)
                 if not self._finish.is_set() and self._rng.random() < EXTRA_PAUSE_CHANCE:
-                    self._sleep(self._rng.uniform(*EXTRA_PAUSE_RANGE))
+                    self._pause(EXTRA_PAUSE_RANGE)
         except Exception as exc:
             print(f"gibberish-typer: typing stopped: {exc}", file=sys.stderr)
         finally:

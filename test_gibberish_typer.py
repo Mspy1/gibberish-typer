@@ -160,3 +160,40 @@ def test_console_fallback_when_tk_cannot_create_window(monkeypatch, capsys):
     assert gibberish_typer.main(["--hotkey", "f9"]) == 0
     assert invoked == ["<f9>"]
     assert "no display" in capsys.readouterr().err
+
+
+def test_speed_changes_the_next_delay_during_an_active_word():
+    delays = []
+
+    def sleep(delay):
+        delays.append(delay)
+        if len(delays) == 1:
+            controller.set_speed(100)
+        if len(delays) == 2:
+            controller.stop()
+
+    rng = SimpleNamespace(uniform=lambda low, high: (low + high) / 2)
+    controller = TypingController(
+        SimpleNamespace(next_word=lambda: "bano"), RecordTyper(), rng=rng, sleep=sleep
+    )
+    controller.toggle()
+    wait_until_idle(controller)
+    assert delays == pytest.approx([0.05, 0.10])
+
+
+def test_finish_word_is_observable_until_worker_stops():
+    states = []
+
+    def request_finish(count):
+        if count == 1:
+            controller.finish_word()
+            states.append(controller.state)
+
+    typer = RecordTyper(request_finish)
+    controller = TypingController(
+        SimpleNamespace(next_word=lambda: "bano"), typer, sleep=lambda _: None
+    )
+    controller.toggle()
+    wait_until_idle(controller)
+    assert states == ["finishing"]
+    assert "".join(typer.chars) == "bano"
