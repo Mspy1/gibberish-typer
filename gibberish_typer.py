@@ -14,9 +14,6 @@ VOWELS = "aeiou"
 CODAS = "lrnsmnd"
 
 DEFAULT_HOTKEY = "F8"
-DEFAULT_WPM = 200
-MIN_WPM = 50
-MAX_WPM = 350
 _HOTKEY_RE = re.compile(r"[Ff]([1-9]|1[0-9]|2[0-4])")
 
 # Typing cadence in seconds. Mean letter delay 0.050 s plus word-boundary
@@ -67,6 +64,10 @@ class TypingController:
     finish: the worker completes the in-progress word, then stops.
     """
 
+    DEFAULT_WPM = 200
+    MIN_WPM = 50
+    MAX_WPM = 350
+
     def __init__(self, generator, typer, rng=None, sleep=None):
         self._generator = generator
         self._typer = typer
@@ -76,7 +77,7 @@ class TypingController:
         self._abort = threading.Event()
         self._sleep = self._abort.wait if sleep is None else sleep
         self._thread = None
-        self._speed = DEFAULT_WPM
+        self._speed = self.DEFAULT_WPM
 
     @property
     def state(self):
@@ -86,8 +87,8 @@ class TypingController:
             return "finishing" if self._finish.is_set() else "typing"
 
     def set_speed(self, wpm):
-        if not MIN_WPM <= wpm <= MAX_WPM:
-            raise ValueError(f"typing speed must be between {MIN_WPM} and {MAX_WPM} WPM")
+        if not self.MIN_WPM <= wpm <= self.MAX_WPM:
+            raise ValueError(f"typing speed must be between {self.MIN_WPM} and {self.MAX_WPM} WPM")
         with self._lock:
             self._speed = wpm
 
@@ -119,7 +120,7 @@ class TypingController:
     def _pause(self, delay_range):
         with self._lock:
             speed = self._speed
-        self._sleep(self._rng.uniform(*delay_range) * DEFAULT_WPM / speed)
+        self._sleep(self._rng.uniform(*delay_range) * self.DEFAULT_WPM / speed)
 
     def _run(self):
         try:
@@ -162,11 +163,13 @@ def parse_hotkey(name):
 class PynputTyper:
     """Types characters into the focused window via ``pynput``."""
 
-    def __init__(self):
+    def __init__(self, can_type=None):
         self._controller = keyboard.Controller()
+        self._can_type = can_type
 
     def type_char(self, ch):
-        self._controller.type(ch)
+        if self._can_type is None or self._can_type():
+            self._controller.type(ch)
 
 
 def _run_console(controller, hotkey_string):
@@ -192,29 +195,12 @@ def _stop_input(listener, controller):
         controller.stop()
 
 
-def _run_gui(tk, root, controller, hotkey_string):
-    root.title("Gibberish Typer")
-    root.geometry("260x130+120+120")
-    root.resizable(False, False)
-
-    status = tk.Label(root, text="Idle", width=30, height=2)
-    status.pack(padx=12, pady=(12, 6))
-
+def _run_gui(root, window, controller, hotkey_string):
     def refresh_status():
-        text = "Typing…" if controller.state == "typing" else "Idle"
-        if status["text"] != text:
-            status.config(text=text)
-        root.after(50, refresh_status)
+        window.update_status()
+        root.after(window.POLL_MS, refresh_status)
 
-    buttons = tk.Frame(root)
-    buttons.pack(pady=8)
-    tk.Button(buttons, text="Minimize", width=10,
-              command=root.iconify).pack(side="left", padx=5)
-    tk.Button(buttons, text="Exit", width=10,
-              command=root.quit).pack(side="left", padx=5)
-
-    root.protocol("WM_DELETE_WINDOW", root.quit)
-    listener = keyboard.GlobalHotKeys({hotkey_string: controller.toggle})
+    listener = keyboard.GlobalHotKeys({hotkey_string: window.post_hotkey})
     listener.start()
     try:
         listener.wait()
@@ -246,23 +232,31 @@ def main(argv=None):
         print(f"gibberish-typer: {exc}", file=sys.stderr)
         return 2
 
-    controller = TypingController(GibberishGenerator(), PynputTyper())
     hotkey_string = "<{}>".format(key.name.lower())
 
     try:
         import tkinter as tk
+        from gibberish_ui import TyperWindow, WindowsForeground, enable_dpi_awareness, use_dark_caption
     except ImportError as exc:
         gui_error = exc
     else:
+        enable_dpi_awareness()
         try:
             root = tk.Tk()
         except tk.TclError as exc:
             gui_error = exc
         else:
-            _run_gui(tk, root, controller, hotkey_string)
+            can_type = WindowsForeground() if sys.platform == "win32" else lambda: root.focus_get() is None
+            # Non-Windows fallback must not call Tk from the typing thread.
+            input_guard = can_type if sys.platform == "win32" else None
+            controller = TypingController(GibberishGenerator(), PynputTyper(input_guard))
+            window = TyperWindow(root, controller, key.name.upper(), can_type)
+            use_dark_caption(root)
+            _run_gui(root, window, controller, hotkey_string)
             return 0
 
     print(f"gibberish-typer: GUI unavailable ({gui_error}); using console mode.", file=sys.stderr)
+    controller = TypingController(GibberishGenerator(), PynputTyper())
     _run_console(controller, hotkey_string)
     return 0
 

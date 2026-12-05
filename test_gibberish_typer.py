@@ -197,3 +197,83 @@ def test_finish_word_is_observable_until_worker_stops():
     wait_until_idle(controller)
     assert states == ["finishing"]
     assert "".join(typer.chars) == "bano"
+
+
+@pytest.fixture
+def desktop_window(monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    import gibberish_ui
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"Windows desktop unavailable: {exc}")
+    root.withdraw()
+    clock = SimpleNamespace(now=10)
+    target = SimpleNamespace(available=False)
+    monkeypatch.setattr(gibberish_ui, "monotonic", lambda: clock.now)
+    controller = TypingController(GibberishGenerator(seed=5), RecordTyper())
+    window = gibberish_ui.TyperWindow(
+        root, controller, "F24", lambda: target.available
+    )
+    yield window, controller, clock, target
+    controller.stop()
+    root.destroy()
+
+
+def test_start_requires_an_external_target_at_the_deadline(desktop_window):
+    window, controller, clock, _ = desktop_window
+    window.action.invoke()
+    assert window.action["text"] == "Cancel start"
+    clock.now += 3
+    window.update_status()
+    assert controller.state == "idle"
+    assert window.status["text"] == "Ready"
+
+
+def test_shortcut_cancels_armed_start(desktop_window):
+    window, controller, clock, target = desktop_window
+    window.action.invoke()
+    window.post_hotkey()
+    window.update_status()
+    target.available = True
+    clock.now += 4
+    window.update_status()
+    assert controller.state == "idle"
+    assert window.action["text"] == "Start typing"
+    assert window.shortcut["text"] == "F24"
+
+
+def test_start_hands_off_to_target_and_stop_finishes_word(desktop_window):
+    window, controller, clock, target = desktop_window
+    window.action.invoke()
+    target.available = True
+    clock.now += 3
+    window.update_status()
+    assert controller.state == "typing"
+    assert window.action["text"] == "Stop typing"
+    window.action.invoke()
+    wait_until_idle(controller)
+    window.update_status()
+    assert window.status["text"] == "Ready"
+
+
+def test_speed_slider_snaps_and_updates_visible_value(desktop_window):
+    window, _, _, _ = desktop_window
+    window.slider.set(277)
+    assert window.speed_text["text"] == "275 WPM"
+
+
+def test_slider_drag_changes_speed_to_endpoints(desktop_window):
+    window, _, _, _ = desktop_window
+    window.root.deiconify()
+    window.root.update_idletasks()
+    slider = window.slider
+    width = slider.winfo_width()
+    y = slider.winfo_height() // 2
+    slider.event_generate("<ButtonPress-1>", x=width // 2, y=y)
+    assert window.speed_text["text"] == "200 WPM"
+    slider.event_generate("<B1-Motion>", x=1, y=y)
+    assert window.speed_text["text"] == "50 WPM"
+    slider.event_generate("<ButtonRelease-1>", x=width - 1, y=y)
+    assert window.speed_text["text"] == "350 WPM"

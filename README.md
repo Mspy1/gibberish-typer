@@ -17,8 +17,15 @@ in-progress word finishes before typing stops.
 
     python gibberish_typer.py
 
-- Press **F8** to start/stop typing into the focused text field. A second
-  press lets the current word finish, then stops.
+- Click **Start typing** and focus a text field in another app during the
+  three-second countdown. Click **Cancel start**, press **Esc** in the window,
+  or press the global shortcut to cancel the countdown.
+- Press **F8** from another app to start immediately, even with the window
+  minimized. Press it again or click **Stop typing** to finish the current word
+  and stop. Use the shortcut to stop without moving focus away from your text
+  field. The window shows the active shortcut and typing status.
+- Adjust **Typing speed** from **50 to 350 WPM** during or before typing. Use
+  the slider or focus it and use the arrow keys. The default is **200 WPM**.
 - The **Minimize** button sends the window to the taskbar. Focus a text field
   in another app and use the hotkey as usual.
 - **Exit** stops typing immediately and quits.
