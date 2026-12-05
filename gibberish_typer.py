@@ -87,6 +87,9 @@ class TypingController:
         self._clock = clock
         self._thread = None
         self._speed = self.DEFAULT_WPM
+        self._session_words = 0
+        self._session_start = None
+        self._session_end = None
 
     @property
     def state(self):
@@ -94,6 +97,15 @@ class TypingController:
             if self._thread is None:
                 return "idle"
             return "finishing" if self._finish.is_set() else "typing"
+
+    @property
+    def session_stats(self):
+        """Return complete words sent and seconds elapsed in the latest session."""
+        with self._lock:
+            if self._session_start is None:
+                return 0, 0.0
+            end = self._clock() if self._session_end is None else self._session_end
+            return self._session_words, end - self._session_start
 
     def set_speed(self, wpm):
         if not self.MIN_WPM <= wpm <= self.MAX_WPM:
@@ -113,6 +125,9 @@ class TypingController:
                 return "idle"
             self._finish.clear()
             self._abort.clear()
+            self._session_words = 0
+            self._session_start = self._clock()
+            self._session_end = None
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
             return "typing"
@@ -153,11 +168,14 @@ class TypingController:
                 if self._rng.random() < EXTRA_PAUSE_CHANCE:
                     space_weight += self._rng.uniform(*EXTRA_PAUSE_WEIGHT_RANGE)
                 total_weight = sum(letter_weights) + space_weight
-                for ch, weight in zip(word, letter_weights):
+                for index, (ch, weight) in enumerate(zip(word, letter_weights), start=1):
                     if self._abort.is_set():
                         return
                     if self._typer.type_char(ch) is False:
                         return
+                    if index == len(word):
+                        with self._lock:
+                            self._session_words += 1
                     deadline = self._pause(deadline, weight / total_weight)
                 if self._finish.is_set():
                     break
@@ -168,6 +186,7 @@ class TypingController:
             print(f"gibberish-typer: typing stopped: {exc}", file=sys.stderr)
         finally:
             with self._lock:
+                self._session_end = self._clock()
                 self._thread = None
 
 

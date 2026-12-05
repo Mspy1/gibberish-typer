@@ -287,8 +287,20 @@ class TyperWindow:
         keycap.pack(side="right", padx=px(8))
         self.shortcut = ttk.Label(keycap, text=key_name, style="Key.TLabel")
         self.shortcut.pack()
+        stats = ttk.Frame(body, style="Card.TFrame", padding=(px(15), px(10)))
+        stats.grid(row=4, column=0, sticky="ew", pady=(0, px(12)))
+        self._stat_values = []
+        for column, label in enumerate(("Words sent", "Elapsed", "Measured WPM")):
+            stats.columnconfigure(column, weight=1, uniform="session-stat")
+            ttk.Label(stats, text=label, style="Small.Card.TLabel").grid(
+                row=0, column=column, sticky="w"
+            )
+            value = ttk.Label(stats, style="Value.Card.TLabel")
+            value.grid(row=1, column=column, sticky="w", pady=(px(3), 0))
+            self._stat_values.append(value)
+        self._last_stats = None
         footer = tk.Frame(body, background=BG)
-        footer.grid(row=4, column=0, sticky="ew")
+        footer.grid(row=5, column=0, sticky="ew")
         self.exit = ttk.Button(footer, text="Exit", style="Secondary.TButton", command=root.quit)
         self.exit.pack(side="right")
         self.minimize = ttk.Button(footer, text="Minimize", style="Secondary.TButton", command=root.iconify)
@@ -359,6 +371,13 @@ class TyperWindow:
 
     def _render(self):
         state = self.controller.state
+        words, elapsed = self.controller.session_stats
+        minutes, seconds = divmod(int(elapsed), 60)
+        measured = str(round(words * 60 / elapsed)) if words and elapsed >= 1 else "—"
+        if (stats := (str(words), f"{minutes:02d}:{seconds:02d}", measured)) != self._last_stats:
+            for label, value in zip(self._stat_values, stats):
+                label.configure(text=value)
+            self._last_stats = stats
         if state == "typing":
             presentation = ("Typing", "Press the shortcut again to stop.")
         elif state == "finishing":

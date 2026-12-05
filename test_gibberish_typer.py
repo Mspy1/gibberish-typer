@@ -367,3 +367,47 @@ def test_shutdown_signals_worker_before_waiting_for_the_listener():
                                join=lambda: observed.append(controller.state))
     gibberish_typer._stop_input(listener, controller)
     assert observed[0] in {"finishing", "idle"}
+
+
+def test_session_stats_count_complete_words_and_freeze_when_stopped():
+    clock = SimpleNamespace(now=10)
+    emitted = []
+
+    def send(ch):
+        emitted.append(ch)
+        clock.now += 0.5
+        if len(emitted) == 2:
+            controller.finish_word()
+
+    controller = TypingController(
+        SimpleNamespace(next_word=lambda: "bano"), SimpleNamespace(type_char=send),
+        clock=lambda: clock.now, sleep=lambda _: None,
+    )
+    assert controller.session_stats == (0, 0.0)
+    controller.toggle()
+    wait_until_idle(controller)
+    clock.now += 20
+    assert emitted == list("bano")
+    assert controller.session_stats == (1, 2.0)
+
+
+def test_session_stats_reset_and_exclude_partial_words_after_target_loss():
+    attempted = []
+
+    def send(ch):
+        attempted.append(ch)
+        if len(attempted) == 4:
+            controller.finish_word()
+        return len(attempted) <= 5
+
+    controller = TypingController(
+        SimpleNamespace(next_word=lambda: "bano"), SimpleNamespace(type_char=send),
+        sleep=lambda _: None,
+    )
+    controller.toggle()
+    wait_until_idle(controller)
+    assert controller.session_stats[0] == 1
+    controller.toggle()
+    wait_until_idle(controller)
+    assert attempted == list("banoba")
+    assert controller.session_stats[0] == 0
