@@ -1,9 +1,8 @@
 # gibberish-typer
 
 Types randomly generated, pronounceable gibberish into whatever text field
-currently has focus on Windows. Press a global hotkey (F8 by default) to start
-typing at ~200 WPM with human-like randomized delays; press it again and the
-in-progress word finishes before typing stops.
+currently has focus on Windows. Press and release the global shortcut (F8 by
+default) to start typing; use it again to finish the current word and stop.
 
 ## Windows download
 
@@ -22,15 +21,12 @@ python gibberish_typer.py
 
 ## Usage
 
-- Click **Start typing** and focus a text field in another app during the
-  three-second countdown. Click **Cancel start**, press **Esc** in the window,
-  or press the global shortcut to cancel the countdown.
-- Press **F8** from another app to start immediately, even with the window
-  minimized. Press it again or click **Stop typing** to finish the current word
-  and stop. Use the shortcut to stop without moving focus away from your text
-  field. The window shows the active shortcut and typing status.
+- Focus a text field in another app and use the shortcut shown in the window.
+  It works even when Gibberish Typer is minimized. Use it again to finish the
+  current word and stop.
 - Adjust **Typing speed** from **50 to 350 WPM** during or before typing. Use
-  the slider or focus it and use the arrow keys. The default is **200 WPM**.
+  the slider or focus it and use the arrow keys. The default is **200 WPM**,
+  measured in generated words per minute, including pauses.
 - If focus leaves the target while the app is typing, typing stops rather than
   continuing in a different app. Focus the new target and start again.
 - The **Minimize** button sends the window to the taskbar. Focus a text field
@@ -39,14 +35,21 @@ python gibberish_typer.py
 
 ## Custom hotkey
 
+Click **Change…** next to **Global shortcut** while idle. Enter a function key
+(`F1`–`F24`) or a simultaneous two-key combination such as `Ctrl+F8`, `Alt+K`,
+or `F7+F8`. A letter or digit must be paired with a modifier or function key.
+The app remembers your choice. Hold both keys together, then release them to
+toggle typing.
+
+Use `--hotkey` to override the saved shortcut for one launch:
+
 ```powershell
-.\GibberishTyper.exe --hotkey F9
+.\GibberishTyper.exe --hotkey Ctrl+F9
 # Or, from source:
-python gibberish_typer.py --hotkey F9
+python gibberish_typer.py --hotkey Ctrl+F9
 ```
 
-Accepts `F1`–`F24`, case-insensitive. Invalid values print an error and exit
-with code 2.
+Shortcut names are case-insensitive. Invalid CLI values exit with code 2.
 
 ## Troubleshooting
 

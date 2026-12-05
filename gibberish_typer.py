@@ -1,9 +1,12 @@
 """gibberish-typer: types randomly generated, pronounceable gibberish on Windows."""
 
 import argparse
+import os
+from pathlib import Path
 import random
 import re
 import sys
+import tempfile
 import threading
 import time
 
@@ -15,13 +18,18 @@ CODAS = "lrnsmnd"
 
 DEFAULT_HOTKEY = "F8"
 _HOTKEY_RE = re.compile(r"[Ff]([1-9]|1[0-9]|2[0-4])")
+_MODIFIERS = {
+    "ctrl": ("Ctrl", "<ctrl>"),
+    "alt": ("Alt", "<alt>"),
+    "shift": ("Shift", "<shift>"),
+    "win": ("Win", "<cmd>"),
+}
 
-# Typing cadence in seconds. Mean letter delay 0.050 s plus word-boundary
-# costs average out to roughly 200 WPM (~16.7 characters per second).
-LETTER_DELAY_RANGE = (0.028, 0.072)
-SPACE_DELAY_RANGE = (0.045, 0.095)
+# Relative timing weights; normalize each word to its WPM budget.
+LETTER_WEIGHT_RANGE = (0.56, 1.44)
+SPACE_WEIGHT_RANGE = (0.9, 1.9)
 EXTRA_PAUSE_CHANCE = 0.30
-EXTRA_PAUSE_RANGE = (0.050, 0.150)
+EXTRA_PAUSE_WEIGHT_RANGE = (1, 3)
 
 
 class GibberishGenerator:
@@ -68,7 +76,7 @@ class TypingController:
     MIN_WPM = 50
     MAX_WPM = 350
 
-    def __init__(self, generator, typer, rng=None, sleep=None):
+    def __init__(self, generator, typer, rng=None, sleep=None, clock=time.monotonic):
         self._generator = generator
         self._typer = typer
         self._rng = rng if rng is not None else random.Random()
@@ -76,6 +84,7 @@ class TypingController:
         self._finish = threading.Event()
         self._abort = threading.Event()
         self._sleep = self._abort.wait if sleep is None else sleep
+        self._clock = clock
         self._thread = None
         self._speed = self.DEFAULT_WPM
 
@@ -120,30 +129,41 @@ class TypingController:
             self._abort.set()
             return self._thread
 
-    def _pause(self, delay_range):
+    def _pause(self, deadline, fraction):
         with self._lock:
             speed = self._speed
-        self._sleep(self._rng.uniform(*delay_range) * self.DEFAULT_WPM / speed)
+        deadline += fraction * 60 / speed
+        remaining = deadline - self._clock()
+        if remaining > 0:
+            self._sleep(remaining)
+        return deadline
 
     def _run(self):
+        deadline = self._clock()
         try:
             while not self._finish.is_set():
                 word = self._generator.next_word()
                 if self._finish.is_set():
                     break
-                for ch in word:
+                now = self._clock()
+                if now - deadline > 60 / self.MAX_WPM:
+                    deadline = now  # Do not try to catch up after a long stall.
+                letter_weights = [self._rng.uniform(*LETTER_WEIGHT_RANGE) for _ in word]
+                space_weight = self._rng.uniform(*SPACE_WEIGHT_RANGE)
+                if self._rng.random() < EXTRA_PAUSE_CHANCE:
+                    space_weight += self._rng.uniform(*EXTRA_PAUSE_WEIGHT_RANGE)
+                total_weight = sum(letter_weights) + space_weight
+                for ch, weight in zip(word, letter_weights):
                     if self._abort.is_set():
                         return
                     if self._typer.type_char(ch) is False:
                         return
-                    self._pause(LETTER_DELAY_RANGE)
+                    deadline = self._pause(deadline, weight / total_weight)
                 if self._finish.is_set():
                     break
                 if self._typer.type_char(" ") is False:
                     return
-                self._pause(SPACE_DELAY_RANGE)
-                if not self._finish.is_set() and self._rng.random() < EXTRA_PAUSE_CHANCE:
-                    self._pause(EXTRA_PAUSE_RANGE)
+                deadline = self._pause(deadline, space_weight / total_weight)
         except Exception as exc:
             print(f"gibberish-typer: typing stopped: {exc}", file=sys.stderr)
         finally:
@@ -152,17 +172,82 @@ class TypingController:
 
 
 def parse_hotkey(name):
-    """Map ``"F8"`` (case-insensitive, ``F1``..``F24``) to a ``keyboard.Key``.
+    """Return the display label and pynput expression for a supported shortcut."""
+    tokens = [part.strip().lower() for part in str(name).split("+")]
+    error = f"invalid hotkey: {name!r}; use F1..F24 or two keys such as Ctrl+F8 or Alt+K"
+    if len(tokens) == 1 and not _HOTKEY_RE.fullmatch(tokens[0]):
+        raise ValueError(error)
+    if len(tokens) > 2 or len(set(tokens)) != len(tokens):
+        raise ValueError(error)
 
-    Raises ``ValueError`` for anything else.
-    """
-    match = _HOTKEY_RE.fullmatch(str(name).strip())
-    if match is None:
-        raise ValueError(f"invalid hotkey: {name!r}; use F1..F24")
-    key = getattr(keyboard.Key, "f" + match.group(1), None)
-    if key is None:
-        raise ValueError(f"invalid hotkey: {name!r}; use F1..F24")
-    return key
+    parts = []
+    for token in tokens:
+        if token in _MODIFIERS:
+            parts.append(_MODIFIERS[token])
+        elif _HOTKEY_RE.fullmatch(token) and hasattr(keyboard.Key, token):
+            parts.append((token.upper(), f"<{token}>"))
+        elif re.fullmatch(r"[a-z0-9]", token):
+            parts.append((token.upper(), token))
+        else:
+            raise ValueError(error)
+    if all(len(expression) == 1 for _, expression in parts):
+        raise ValueError(error)
+    labels, expressions = zip(*parts)
+    return "+".join(labels), "+".join(expressions)
+
+
+def load_shortcut(path):
+    try:
+        return parse_hotkey(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return parse_hotkey(DEFAULT_HOTKEY)
+
+
+def save_shortcut(path, label):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    temporary = Path(file.name)
+    try:
+        with file:
+            file.write(label + "\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class HotkeyListener(keyboard.Listener):
+    """Keep the keyboard hook installed when the selected shortcut changes."""
+
+    def __init__(self, expression, on_activate):
+        self._binding_lock = threading.Lock()
+        self._on_activate = on_activate
+        self.set_shortcut(expression)
+        super().__init__(on_press=self._press, on_release=self._release)
+
+    def set_shortcut(self, expression):
+        keys = set(keyboard.HotKey.parse(expression))
+        with self._binding_lock:
+            self._keys = keys
+            self._pressed = set()
+            self._armed = False
+
+    def _press(self, key, injected=False):
+        if key is not None and not injected:
+            key = self.canonical(key)
+            with self._binding_lock:
+                if key in self._keys:
+                    self._pressed.add(key)
+                    self._armed |= self._pressed == self._keys
+
+    def _release(self, key, injected=False):
+        if key is not None and not injected:
+            key = self.canonical(key)
+            with self._binding_lock:
+                self._pressed.discard(key)
+                if self._armed and not self._pressed:
+                    self._armed = False
+                    # Wait for the modifier to lift before sending keystrokes.
+                    self._on_activate()
 
 
 class PynputTyper:
@@ -179,12 +264,12 @@ class PynputTyper:
         return True
 
 
-def _run_console(controller, hotkey_string):
-    listener = keyboard.GlobalHotKeys({hotkey_string: controller.toggle})
+def _run_console(controller, shortcut):
+    key_name, expression = shortcut
+    listener = HotkeyListener(expression, controller.toggle)
     listener.start()
     try:
         listener.wait()
-        key_name = hotkey_string[1:-1].upper()
         print(f"Gibberish Typer: press {key_name} to toggle typing, Ctrl+C to quit.")
         while listener.is_alive():
             time.sleep(0.5)
@@ -203,12 +288,37 @@ def _stop_input(listener, controller):
         controller.stop()
 
 
-def _run_gui(root, window, controller, hotkey_string):
+def _run_gui(root, window, controller, shortcut, shortcut_path):
+    from tkinter import messagebox, simpledialog
+
     def refresh_status():
         window.update_status()
         root.after(window.POLL_MS, refresh_status)
 
-    listener = keyboard.GlobalHotKeys({hotkey_string: window.post_hotkey})
+    listener = HotkeyListener(shortcut[1], window.post_hotkey)
+
+    def change_shortcut():
+        window.editing_shortcut = True
+        try:
+            value = simpledialog.askstring(
+                "Change shortcut",
+                "Enter F1–F24 or a two-key combination, e.g. Ctrl+F8 or Alt+K.",
+                initialvalue=window.shortcut["text"], parent=root,
+            )
+            if value is None:
+                return
+            try:
+                label, expression = parse_hotkey(value)
+                save_shortcut(shortcut_path, label)
+                listener.set_shortcut(expression)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Could not change shortcut", str(exc), parent=root)
+                return
+            window.set_shortcut(label)
+        finally:
+            window.editing_shortcut = False
+
+    window.change.configure(command=change_shortcut)
     listener.start()
     try:
         listener.wait()
@@ -228,19 +338,18 @@ def main(argv=None):
     )
     parser.add_argument(
         "--hotkey",
-        default=DEFAULT_HOTKEY,
         metavar="KEY",
-        help="function key that toggles typing, F1..F24 (default: %(default)s)",
+        help="override the saved shortcut (F1..F24 or a pair such as Ctrl+F8; default F8)",
     )
     args = parser.parse_args(argv)
 
+    config_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    shortcut_path = config_root / "GibberishTyper" / "shortcut.txt"
     try:
-        key = parse_hotkey(args.hotkey)
+        shortcut = load_shortcut(shortcut_path) if args.hotkey is None else parse_hotkey(args.hotkey)
     except ValueError as exc:
         print(f"gibberish-typer: {exc}", file=sys.stderr)
         return 2
-
-    hotkey_string = "<{}>".format(key.name.lower())
 
     try:
         import tkinter as tk
@@ -258,16 +367,16 @@ def main(argv=None):
             can_type = foreground.capture if foreground else lambda: root.focus_get() is None
             input_guard = foreground.matches if foreground else None
             controller = TypingController(GibberishGenerator(), PynputTyper(input_guard))
-            window = TyperWindow(root, controller, key.name.upper(), can_type)
+            window = TyperWindow(root, controller, shortcut[0], can_type)
             prepare_caption(root, controller)
-            _run_gui(root, window, controller, hotkey_string)
+            _run_gui(root, window, controller, shortcut, shortcut_path)
             return 0
 
     if getattr(sys, "frozen", False) and sys.stderr is None:
         raise RuntimeError(f"Gibberish Typer could not open its window: {gui_error}")
     print(f"gibberish-typer: GUI unavailable ({gui_error}); using console mode.", file=sys.stderr)
     controller = TypingController(GibberishGenerator(), PynputTyper())
-    _run_console(controller, hotkey_string)
+    _run_console(controller, shortcut)
     return 0
 
 

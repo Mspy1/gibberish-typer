@@ -2,10 +2,9 @@
 
 import ctypes
 from ctypes import wintypes
-from math import ceil, isqrt
+from math import isqrt
 import os
 from queue import SimpleQueue
-from threading import Lock
 from time import monotonic
 import tkinter as tk
 from tkinter import ttk
@@ -19,7 +18,6 @@ MUTED = "#A7AFC0"
 ACCENT = "#A8B8FF"
 INK = "#171E3B"
 SPEED_STEP = 5
-START_DELAY = 3
 
 
 def enable_dpi_awareness():
@@ -129,12 +127,11 @@ class TyperTheme:
         self.images = []
         self.panel("Card.TFrame", SURFACE, BORDER, 10)
         self.panel("Badge.TFrame", "#252C42", "#303955", 8)
-        self.button("Primary.TButton", INK, ACCENT, "#C0CBFF", "#8E9FEA")
-        self.button("Secondary.TButton", TEXT, SURFACE, "#252C3B", "#141824")
+        self.button("Secondary.TButton")
+        self.style.configure("Card.Secondary.TButton", background=SURFACE)
         self.style.configure("App.TLabel", background=BG, foreground=TEXT, font=("Segoe UI", 10))
         self.style.configure("Title.App.TLabel", font=("Segoe UI", 22, "bold"))
         self.style.configure("Muted.App.TLabel", foreground=MUTED)
-        self.style.configure("Small.App.TLabel", foreground=MUTED, font=("Segoe UI", 9))
         self.style.configure("Card.TLabel", background=SURFACE, foreground=TEXT, font=("Segoe UI", 10))
         self.style.configure("Value.Card.TLabel", foreground=ACCENT, font=("Segoe UI", 11, "bold"))
         self.style.configure("Small.Card.TLabel", foreground=MUTED, font=("Segoe UI", 9))
@@ -175,25 +172,24 @@ class TyperTheme:
         self.rounded_element(element, radius, fill, border)
         self.style.layout(style, [(element, {"sticky": "nsew"})])
 
-    def button(self, style, text, normal, hover, pressed):
+    def button(self, style):
         element = style + ".body"
-        border = BORDER if text == TEXT else normal
-        self.rounded_element(element, 10, normal, border, (
+        hover, pressed = "#252C3B", "#141824"
+        self.rounded_element(element, 10, SURFACE, BORDER, (
             ("disabled", SURFACE, BORDER),
             (("pressed", "focus"), pressed, TEXT),
             (("active", "focus"), hover, TEXT),
-            ("focus", normal, TEXT),
-            ("pressed", pressed, border),
-            ("active", hover, border),
+            ("focus", SURFACE, TEXT),
+            ("pressed", pressed, BORDER),
+            ("active", hover, BORDER),
         ))
         self.style.layout(style, [(element, {"sticky": "nsew", "children": [
             ("Button.padding", {"sticky": "nsew", "children": [
                 ("Button.label", {"sticky": ""}),
             ]}),
         ]})])
-        primary = text == INK
-        self.style.configure(style, foreground=text, font=("Segoe UI", 11 if primary else 9, "bold"),
-                             padding=(self.px(14), self.px(12 if primary else 7)))
+        self.style.configure(style, foreground=TEXT, font=("Segoe UI", 9, "bold"),
+                             padding=(self.px(14), self.px(7)))
         self.style.map(style, foreground=[("disabled", MUTED)])
 
     def slider(self):
@@ -222,8 +218,7 @@ class TyperWindow:
         self.controller = controller
         self.can_type = can_type
         self._hotkeys = SimpleQueue()
-        self._hotkey_lock = Lock()
-        self._deadline = None
+        self.editing_shortcut = False
         self._presentation = None
         self._transition = monotonic()
         self._last_dot_color = None
@@ -234,7 +229,6 @@ class TyperWindow:
         root.configure(background=BG)
         root.resizable(False, False)
         root.protocol("WM_DELETE_WINDOW", root.quit)
-        root.bind("<Escape>", self._escape)
 
         body = tk.Frame(root, background=BG)
         body.pack(fill="both", expand=True, padx=px(24), pady=px(22))
@@ -284,15 +278,17 @@ class TyperWindow:
             )
         self._set_speed(controller.DEFAULT_WPM)
 
-        self.action = ttk.Button(body, style="Primary.TButton", command=self._activate)
-        self.action.grid(row=3, column=0, sticky="ew", pady=(px(15), px(12)))
-        footer = tk.Frame(body, background=BG)
-        footer.grid(row=4, column=0, sticky="ew")
-        ttk.Label(footer, text="Global shortcut", style="Small.App.TLabel").pack(side="left")
-        keycap = ttk.Frame(footer, style="Badge.TFrame", padding=(px(7), px(3)))
-        keycap.pack(side="left", padx=px(6))
+        shortcuts = ttk.Frame(body, style="Card.TFrame", padding=(px(15), px(8)))
+        shortcuts.grid(row=3, column=0, sticky="ew", pady=(px(13), px(12)))
+        ttk.Label(shortcuts, text="Global shortcut", style="Card.TLabel").pack(side="left", pady=px(5))
+        self.change = ttk.Button(shortcuts, text="Change…", style="Card.Secondary.TButton")
+        self.change.pack(side="right")
+        keycap = ttk.Frame(shortcuts, style="Badge.TFrame", padding=(px(7), px(3)))
+        keycap.pack(side="right", padx=px(8))
         self.shortcut = ttk.Label(keycap, text=key_name, style="Key.TLabel")
         self.shortcut.pack()
+        footer = tk.Frame(body, background=BG)
+        footer.grid(row=4, column=0, sticky="ew")
         self.exit = ttk.Button(footer, text="Exit", style="Secondary.TButton", command=root.quit)
         self.exit.pack(side="right")
         self.minimize = ttk.Button(footer, text="Minimize", style="Secondary.TButton", command=root.iconify)
@@ -301,27 +297,13 @@ class TyperWindow:
 
     def post_hotkey(self):
         """The listener thread queues an intent without making any Tcl calls."""
-        with self._hotkey_lock:
+        if not self.editing_shortcut:
             self._hotkeys.put(None)
 
-    def _activate(self):
-        self._toggle(hotkey=False)
+    def set_shortcut(self, label):
+        self.shortcut.configure(text=label)
+        self._presentation = None
         self._render()
-
-    def _toggle(self, *, hotkey):
-        if self._deadline is not None:
-            self._deadline = None
-        elif self.controller.state != "idle":
-            self.controller.finish_word()
-        elif not hotkey:
-            self._deadline = monotonic() + START_DELAY
-        elif self.can_type():
-            self.controller.toggle()
-
-    def _escape(self, _event):
-        if self._deadline is not None:
-            self._deadline = None
-            self._render()
 
     def _step_speed(self, step):
         self.slider.set(self._speed + step)
@@ -365,40 +347,32 @@ class TyperWindow:
         self._track.put(ACCENT, to=(0, 0, filled, height))
 
     def update_status(self):
-        with self._hotkey_lock:
-            while not self._hotkeys.empty():
-                self._hotkeys.get_nowait()
-                self._toggle(hotkey=True)
-            if self._deadline is not None and monotonic() >= self._deadline:
-                self._deadline = None
-                if self.can_type():
-                    self.controller.toggle()
+        while not self._hotkeys.empty():
+            self._hotkeys.get_nowait()
+            if self.editing_shortcut:
+                continue
+            if self.controller.state != "idle":
+                self.controller.finish_word()
+            elif self.can_type():
+                self.controller.toggle()
         self._render()
 
     def _render(self):
         state = self.controller.state
-        if self._deadline is not None:
-            seconds = max(1, ceil(self._deadline - monotonic()))
-            presentation = ("Starting", f"Focus a text field in another app · {seconds}s",
-                            "Cancel start", False)
-        elif state == "typing":
-            presentation = ("Typing", "Sending text to the focused app.",
-                            "Stop typing", False)
+        if state == "typing":
+            presentation = ("Typing", "Press the shortcut again to stop.")
         elif state == "finishing":
-            presentation = ("Finishing", "Completing the current word.",
-                            "Finishing word…", True)
+            presentation = ("Finishing", "Completing the current word.")
         else:
-            presentation = ("Ready", "Type into any focused text field.",
-                            "Start typing", False)
+            presentation = ("Ready", "Focus a text field, then press the shortcut.")
         if presentation != self._presentation:
-            label, hint, action, disabled = presentation
+            label, hint = presentation
             if self._presentation is not None and label != self._presentation[0]:
                 self._transition = monotonic()
             self._presentation = presentation
             self.status.configure(text=label)
             self.hint.configure(text=hint)
-            self.action.configure(text=action)
-            self.action.state(("disabled",) if disabled else ("!disabled",))
+            self.change.state(("!disabled",) if state == "idle" else ("disabled",))
 
         elapsed = monotonic() - self._transition
         color = MUTED if presentation[0] == "Ready" else ACCENT
