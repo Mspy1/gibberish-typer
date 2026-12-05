@@ -1,8 +1,10 @@
 # test_gibberish_typer.py
 import random
+import pytest
+from pynput import keyboard
 from gibberish_typer import (GibberishGenerator, TypingController,
                              LETTER_DELAY_RANGE, SPACE_DELAY_RANGE,
-                             EXTRA_PAUSE_RANGE)
+                             EXTRA_PAUSE_RANGE, parse_hotkey)
 
 def test_words_are_lowercase_letters_only():
     g = GibberishGenerator(seed=42)
@@ -87,3 +89,15 @@ def test_idle_after_stop_and_restartable():
         time.sleep(0.01)
     assert ctrl.state == "idle"
     assert ctrl.toggle() == "typing"   # restart works
+
+# --- Task 3: hotkey parsing ---
+
+def test_parse_hotkey_defaults_and_case_insensitive():
+    assert parse_hotkey("F8") is keyboard.Key.f8
+    assert parse_hotkey("f8") is keyboard.Key.f8
+    assert parse_hotkey("F24") is keyboard.Key.f24
+
+def test_parse_hotkey_invalid_raises():
+    for bad in ["F0", "F25", "a", "", "ctrl", "F-8"]:
+        with pytest.raises(ValueError):
+            parse_hotkey(bad)

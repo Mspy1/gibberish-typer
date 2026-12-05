@@ -1,12 +1,21 @@
 """gibberish-typer: types randomly generated, pronounceable gibberish on Windows."""
 
+import argparse
+import argparse
 import random
+import re
+import sys
 import threading
 import time
+
+from pynput import keyboard
 
 CONSONANTS = "bcdfghjklmnprstv"
 VOWELS = "aeiou"
 CODAS = "lrnsmnd"
+
+DEFAULT_HOTKEY = "F8"
+_HOTKEY_RE = re.compile(r"[Ff]([1-9]|1[0-9]|2[0-4])")
 
 # Typing cadence in seconds. Mean letter delay 0.050 s plus word-boundary
 # costs average out to roughly 200 WPM (~16.7 characters per second).
@@ -97,3 +106,113 @@ class TypingController:
             if self._rng.random() < EXTRA_PAUSE_CHANCE:
                 self._sleep(self._rng.uniform(*EXTRA_PAUSE_RANGE))
         self._state = "idle"
+
+
+def parse_hotkey(name):
+    """Map ``"F8"`` (case-insensitive, ``F1``..``F24``) to a ``keyboard.Key``.
+
+    Raises ``ValueError`` for anything else.
+    """
+    match = _HOTKEY_RE.fullmatch(str(name).strip())
+    if match is None:
+        raise ValueError(f"invalid hotkey: {name!r}; use F1..F24")
+    key = getattr(keyboard.Key, "f" + match.group(1), None)
+    if key is None:
+        raise ValueError(f"invalid hotkey: {name!r}; use F1..F24")
+    return key
+
+
+class PynputTyper:
+    """Types characters into the focused window via ``pynput``."""
+
+    def __init__(self):
+        self._controller = keyboard.Controller()
+
+    def type_char(self, ch):
+        self._controller.type(ch)
+
+
+def _run_console(controller, hotkey_string):
+    listener = keyboard.GlobalHotKeys({hotkey_string: controller.toggle})
+    listener.start()
+    print("Gibberish Typer is running.")
+    print("Press the hotkey to start/stop typing; press Ctrl+C to quit.")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        controller.stop()
+        listener.stop()
+
+
+def _run_gui(tk, controller, hotkey_string):
+    root = tk.Tk()
+    root.title("Gibberish Typer")
+    root.geometry("260x130+120+120")
+    root.resizable(False, False)
+
+    status = tk.Label(root, text="Idle", width=30, height=2)
+    status.pack(padx=12, pady=(12, 6))
+
+    def on_toggle():
+        state = controller.toggle()
+        root.after(0, lambda: status.config(text="Typing…" if state == "typing" else "Idle"))
+
+    listener = keyboard.GlobalHotKeys({hotkey_string: on_toggle})
+    listener.start()
+
+    def quit_app():
+        controller.stop()
+        listener.stop()
+        root.destroy()
+
+    buttons = tk.Frame(root)
+    buttons.pack(pady=8)
+    tk.Button(buttons, text="Minimize", width=10,
+              command=root.iconify).pack(side="left", padx=5)
+    tk.Button(buttons, text="Exit", width=10,
+              command=quit_app).pack(side="left", padx=5)
+
+    root.protocol("WM_DELETE_WINDOW", quit_app)
+    root.mainloop()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="gibberish-typer",
+        description="Types randomly generated gibberish into the focused text field.",
+    )
+    parser.add_argument(
+        "--hotkey",
+        default=DEFAULT_HOTKEY,
+        metavar="KEY",
+        help="function key that toggles typing, F1..F24 (default: %(default)s)",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        key = parse_hotkey(args.hotkey)
+    except ValueError as exc:
+        print(f"gibberish-typer: {exc}", file=sys.stderr)
+        return 2
+
+    controller = TypingController(GibberishGenerator(), PynputTyper())
+    hotkey_string = "<{}>".format(key.name.lower())
+
+    try:
+        import tkinter as tk
+    except ImportError:
+        tk = None
+
+    if tk is None:
+        _run_console(controller, hotkey_string)
+    else:
+        _run_gui(tk, controller, hotkey_string)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
