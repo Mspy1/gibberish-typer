@@ -5,6 +5,7 @@ from ctypes import wintypes
 from math import ceil, isqrt
 import os
 from queue import SimpleQueue
+from threading import Lock
 from time import monotonic
 import tkinter as tk
 from tkinter import ttk
@@ -26,6 +27,16 @@ def enable_dpi_awareness():
         ctypes.windll.user32.SetProcessDPIAware()
 
 
+class _GuiThreadInfo(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+        ("active", wintypes.HWND), ("focus", wintypes.HWND),
+        ("capture", wintypes.HWND), ("menu_owner", wintypes.HWND),
+        ("move_size", wintypes.HWND), ("caret", wintypes.HWND),
+        ("caret_rect", wintypes.RECT),
+    ]
+
+
 class WindowsForeground:
     """Reject our own window, the desktop, and the taskbar as typing targets."""
 
@@ -37,22 +48,39 @@ class WindowsForeground:
         self._window_process.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
         self._class_name = user32.GetClassNameW
         self._class_name.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        self._thread_info = user32.GetGUIThreadInfo
+        self._thread_info.argtypes = (wintypes.DWORD, ctypes.POINTER(_GuiThreadInfo))
         self._pid = os.getpid()
+        self._target = None
 
-    def __call__(self):
+    def _candidate(self):
         window = self._foreground()
         process = wintypes.DWORD()
-        if not window or not self._window_process(window, ctypes.byref(process)):
-            return False
-        if process.value == self._pid:
-            return False
+        if not window:
+            return None
+        thread = self._window_process(window, ctypes.byref(process))
+        if not thread or process.value == self._pid:
+            return None
         name = ctypes.create_unicode_buffer(64)
         self._class_name(window, name, len(name))
-        return name.value not in {"", "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+        if name.value in {"", "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}:
+            return None
+        info = _GuiThreadInfo(size=ctypes.sizeof(_GuiThreadInfo))
+        # GUITHREADINFO flags for menu, move/size, system menu and popup menu modes.
+        if not self._thread_info(thread, ctypes.byref(info)) or not info.focus or info.flags & 0x1E:
+            return None
+        return window, process.value, info.focus
+
+    def capture(self):
+        self._target = self._candidate()
+        return self._target is not None
+
+    def matches(self):
+        return self._target is not None and self._candidate() == self._target
 
 
-def use_dark_caption(root):
-    """Keep the OS caption and color it where the Windows compositor supports it."""
+def prepare_caption(root, controller):
+    """Darken the native caption and keep mouse controls from stealing typing focus."""
     if os.name != "nt":
         return
     root.update_idletasks()
@@ -69,6 +97,26 @@ def use_dark_caption(root):
         red, green, blue = bytes.fromhex(color[1:])
         value = wintypes.DWORD(red | green << 8 | blue << 16)
         set_attribute(window, attribute, ctypes.byref(value), ctypes.sizeof(value))
+
+    native = ctypes.windll.comctl32
+    proc_type = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                 ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_size_t)
+    native.DefSubclassProc.argtypes = (wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t)
+    native.DefSubclassProc.restype = ctypes.c_ssize_t
+    native.SetWindowSubclass.argtypes = (wintypes.HWND, proc_type, ctypes.c_size_t, ctypes.c_size_t)
+    native.RemoveWindowSubclass.argtypes = (wintypes.HWND, proc_type, ctypes.c_size_t)
+
+    @proc_type
+    def window_proc(hwnd, message, wparam, lparam, _identifier, _ref_data):
+        # WM_MOUSEACTIVATE, HTCLIENT, MA_NOACTIVATE (the click is still delivered).
+        if message == 0x21 and lparam & 0xFFFF == 1 and controller.state != "idle":
+            return 3
+        if message == 0x82:  # WM_NCDESTROY
+            native.RemoveWindowSubclass(hwnd, window_proc, 1)
+        return native.DefSubclassProc(hwnd, message, wparam, lparam)
+
+    if native.SetWindowSubclass(window, window_proc, 1, 0):
+        root._caption_proc = window_proc  # Keep the native callback alive until window destruction.
 
 
 class TyperTheme:
@@ -174,6 +222,7 @@ class TyperWindow:
         self.controller = controller
         self.can_type = can_type
         self._hotkeys = SimpleQueue()
+        self._hotkey_lock = Lock()
         self._deadline = None
         self._presentation = None
         self._transition = monotonic()
@@ -252,9 +301,14 @@ class TyperWindow:
 
     def post_hotkey(self):
         """The listener thread queues an intent without making any Tcl calls."""
-        self._hotkeys.put(None)
+        with self._hotkey_lock:
+            self._hotkeys.put(None)
 
-    def _activate(self, *, hotkey=False):
+    def _activate(self):
+        self._toggle(hotkey=False)
+        self._render()
+
+    def _toggle(self, *, hotkey):
         if self._deadline is not None:
             self._deadline = None
         elif self.controller.state != "idle":
@@ -263,7 +317,6 @@ class TyperWindow:
             self._deadline = monotonic() + START_DELAY
         elif self.can_type():
             self.controller.toggle()
-        self._render()
 
     def _escape(self, _event):
         if self._deadline is not None:
@@ -312,13 +365,14 @@ class TyperWindow:
         self._track.put(ACCENT, to=(0, 0, filled, height))
 
     def update_status(self):
-        while not self._hotkeys.empty():
-            self._hotkeys.get_nowait()
-            self._activate(hotkey=True)
-        if self._deadline is not None and monotonic() >= self._deadline:
-            self._deadline = None
-            if self.can_type():
-                self.controller.toggle()
+        with self._hotkey_lock:
+            while not self._hotkeys.empty():
+                self._hotkeys.get_nowait()
+                self._toggle(hotkey=True)
+            if self._deadline is not None and monotonic() >= self._deadline:
+                self._deadline = None
+                if self.can_type():
+                    self.controller.toggle()
         self._render()
 
     def _render(self):

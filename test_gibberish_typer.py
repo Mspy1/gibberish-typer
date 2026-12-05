@@ -277,3 +277,32 @@ def test_slider_drag_changes_speed_to_endpoints(desktop_window):
     assert window.speed_text["text"] == "50 WPM"
     slider.event_generate("<ButtonRelease-1>", x=width - 1, y=y)
     assert window.speed_text["text"] == "350 WPM"
+
+
+def test_worker_stops_when_its_typing_target_is_lost():
+    attempted = []
+
+    def type_char(ch):
+        attempted.append(ch)
+        if len(attempted) == 3:
+            controller.stop()
+        return len(attempted) == 1
+
+    controller = TypingController(
+        SimpleNamespace(next_word=lambda: "bano"),
+        SimpleNamespace(type_char=type_char),
+        sleep=lambda _: None,
+    )
+    controller.toggle()
+    wait_until_idle(controller)
+    assert attempted == ["b", "a"]
+
+
+def test_shutdown_signals_worker_before_waiting_for_the_listener():
+    controller = TypingController(GibberishGenerator(seed=5), RecordTyper())
+    controller.toggle()
+    observed = []
+    listener = SimpleNamespace(stop=lambda: None,
+                               join=lambda: observed.append(controller.state))
+    gibberish_typer._stop_input(listener, controller)
+    assert observed[0] in {"finishing", "idle"}

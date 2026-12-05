@@ -25,13 +25,14 @@
 
 ### Task 1: Cadence and worker state
 
-- [ ] Test the 200 WPM default, live speed changes, and finish-state transitions in `test_gibberish_typer.py`. Run the new tests and observe failure.
-- [ ] Add `TypingController.set_speed(wpm)`, `finish_word()`, and a `finishing` state. Scale letter, space, and extra waits by `200 / wpm`, without modifying their random distribution.
-- [ ] Run `python -m pytest -q`; commit verified engine changes.
+- [x] Test the 200 WPM default, live speed changes, and finish-state transitions in `test_gibberish_typer.py`. Run the new tests and observe failure.
+- [x] Add `TypingController.set_speed(wpm)`, `finish_word()`, and a `finishing` state. Scale letter, space, and extra waits by `200 / wpm`, without modifying their random distribution.
+- [x] Run `python -m pytest -q`; commit verified engine changes.
 
 ### Task 2: Window and interactions
 
-- [ ] Add GUI integration tests for `TyperWindow` against a real Tk root with a controlled input backend. Check countdown safety, shortcut cancellation, speed, minimization, and exit.
-- [ ] Build `TyperWindow(root, controller, key_name, can_type)` with themed ttk controls, rounded skins, scaled spacing, countdown, and status updates. Marshal global hotkey events to the Tk thread.
-- [ ] Connect the window to the app entry point, retain console fallback, and update usage in `README.md`.
-- [ ] Launch the app, inspect screenshot and layout at three scales, exercise every control, run the full suite, and commit/push.
+- [x] Add GUI integration tests for `TyperWindow` against a real Tk root with a controlled input backend. Check minimization and exit in the Windows smoke test.
+- [x] Build `TyperWindow(root, controller, key_name, can_type)` with themed ttk controls, rounded skins, scaled spacing, countdown, and status updates. Marshal global hotkey events to the Tk thread.
+- [x] Connect the window to the app entry point, retain console fallback, and update usage in `README.md`.
+- [x] Launch the app, inspect screenshots and layout at three scales, exercise every control, and run the full suite.
+- [ ] Publish the reviewed result to GitHub.

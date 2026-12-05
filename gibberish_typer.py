@@ -110,12 +110,15 @@ class TypingController:
 
     def stop(self):
         """Abort typing and wait for any in-flight character to finish."""
+        worker = self._request_abort()
+        if worker is not None and worker is not threading.current_thread():
+            worker.join()
+
+    def _request_abort(self):
         with self._lock:
             self._finish.set()
             self._abort.set()
-            worker = self._thread
-        if worker is not None and worker is not threading.current_thread():
-            worker.join()
+            return self._thread
 
     def _pause(self, delay_range):
         with self._lock:
@@ -131,11 +134,13 @@ class TypingController:
                 for ch in word:
                     if self._abort.is_set():
                         return
-                    self._typer.type_char(ch)
+                    if self._typer.type_char(ch) is False:
+                        return
                     self._pause(LETTER_DELAY_RANGE)
                 if self._finish.is_set():
                     break
-                self._typer.type_char(" ")
+                if self._typer.type_char(" ") is False:
+                    return
                 self._pause(SPACE_DELAY_RANGE)
                 if not self._finish.is_set() and self._rng.random() < EXTRA_PAUSE_CHANCE:
                     self._pause(EXTRA_PAUSE_RANGE)
@@ -168,8 +173,10 @@ class PynputTyper:
         self._can_type = can_type
 
     def type_char(self, ch):
-        if self._can_type is None or self._can_type():
-            self._controller.type(ch)
+        if self._can_type is not None and not self._can_type():
+            return False
+        self._controller.type(ch)
+        return True
 
 
 def _run_console(controller, hotkey_string):
@@ -188,6 +195,7 @@ def _run_console(controller, hotkey_string):
 
 
 def _stop_input(listener, controller):
+    controller._request_abort()
     listener.stop()
     try:
         listener.join()
@@ -236,7 +244,7 @@ def main(argv=None):
 
     try:
         import tkinter as tk
-        from gibberish_ui import TyperWindow, WindowsForeground, enable_dpi_awareness, use_dark_caption
+        from gibberish_ui import TyperWindow, WindowsForeground, enable_dpi_awareness, prepare_caption
     except ImportError as exc:
         gui_error = exc
     else:
@@ -246,15 +254,17 @@ def main(argv=None):
         except tk.TclError as exc:
             gui_error = exc
         else:
-            can_type = WindowsForeground() if sys.platform == "win32" else lambda: root.focus_get() is None
-            # Non-Windows fallback must not call Tk from the typing thread.
-            input_guard = can_type if sys.platform == "win32" else None
+            foreground = WindowsForeground() if sys.platform == "win32" else None
+            can_type = foreground.capture if foreground else lambda: root.focus_get() is None
+            input_guard = foreground.matches if foreground else None
             controller = TypingController(GibberishGenerator(), PynputTyper(input_guard))
             window = TyperWindow(root, controller, key.name.upper(), can_type)
-            use_dark_caption(root)
+            prepare_caption(root, controller)
             _run_gui(root, window, controller, hotkey_string)
             return 0
 
+    if getattr(sys, "frozen", False) and sys.stderr is None:
+        raise RuntimeError(f"Gibberish Typer could not open its window: {gui_error}")
     print(f"gibberish-typer: GUI unavailable ({gui_error}); using console mode.", file=sys.stderr)
     controller = TypingController(GibberishGenerator(), PynputTyper())
     _run_console(controller, hotkey_string)
